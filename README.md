@@ -15,7 +15,7 @@ on its own.
 ```
 minimal-extension/
 ├── src/
-│   └── pixel_patrol_tomato_harvest_helper/
+│   └── pixel_patrol_tomato/
 │       ├── my_loader.py          custom loader
 │       ├── my_processor.py       custom processor
 │       ├── plugin_registry.py    registers loader, processor & viewer extension
@@ -34,7 +34,7 @@ helpers, not part of the extension itself.)
 **If PixelPatrol can't read your file format - or doesn't read it (and its
 metadata) the way you want - write a loader extension.**
 
-`src/pixel_patrol_tomato_harvest_helper/my_loader.py` implements `TomatoLoader`
+`src/pixel_patrol_tomato/my_loader.py` implements `TomatoLoader`
 (name: `tomato`).
 
 A loader is any class that satisfies the `PixelPatrolLoader` protocol from
@@ -71,7 +71,7 @@ automatically too, right alongside our custom one.
 **If you want to compute a metric on images - any images, regardless of who
 loaded them - write a processor extension.**
 
-`src/pixel_patrol_tomato_harvest_helper/my_processor.py` implements `TomatoRipenessProcessor`
+`src/pixel_patrol_tomato/my_processor.py` implements `TomatoRipenessProcessor`
 (name: `tomato-ripeness`).
 
 A processor is any class that satisfies the `PixelPatrolProcessor` protocol -
@@ -106,7 +106,7 @@ matching records regardless of which loader produced them.
 **If you want to visualise your data as an interactive report in the browser - your own extension's
 columns or anyone else's - write a viewer widget.**
 
-`src/pixel_patrol_tomato_harvest_helper/viewer/` ships **two** widgets:
+`src/pixel_patrol_tomato/viewer/` ships **two** widgets:
 
 - **`plugin_tomato_pixel_count.js`** ("Tomato Pixels by Season") visualises
   a **metric derived from the pixel data**: a scatter plot of

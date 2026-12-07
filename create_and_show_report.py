@@ -5,7 +5,7 @@ Minimal extension example.
 Shows how a PixelPatrol extension adds a custom loader and processor (Python)
 and viewer plugins (JavaScript) to the browser-based viewer.
 
-The "Tomato Harvest Helper" dataset contains eight synthetic 32x32 RGB images
+The "Tomato Harvest" toy dataset contains eight synthetic 32x32 RGB images
 stored as NPZ files, organized into greenhouse and outdoors folders.
 Each file stores the RGB pixel data and its season, which TomatoLoader
 extracts directly from the NPZ file.
@@ -45,7 +45,7 @@ if __name__ == "__main__":
     output.parent.mkdir(parents=True, exist_ok=True)
 
     project = create_project(
-        "Tomato Harvest Helper",
+        "Tomato Harvest",
         data_dir,
         loader="tomato",
         output_path=output,

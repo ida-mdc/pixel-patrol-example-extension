@@ -1,4 +1,4 @@
-"""Generate the synthetic Tomato Harvest Helper dataset.
+"""Generate the synthetic Tomato Harvest toy dataset.
 
 Creates 8 tiny 32x32 RGB `.npz` plant snapshots (greenhouse & outdoors across
 four seasons), with green-yellow (unripe), orange (midripe), and red (ripe)
@@ -18,8 +18,8 @@ IMAGE_SIZE = 32
 SEED = 17
 
 DESCRIPTION = (
-    "A tiny tomato harvest helper: synthetic garden snapshots showing how "
-    "tomato numbers and ripeness change with the season and growing environments."
+    "A toy dataset of synthetic tomato-plant snapshots showing how "
+    "tomato counts and ripeness change across seasons and growing environments."
 )
 
 # Distinct RGB ranges for the three ripeness classes: (r_range, g_range, b_range).
