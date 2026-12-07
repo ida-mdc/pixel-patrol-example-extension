@@ -9,7 +9,6 @@ requires-python = ">=3.12"
 dependencies = [
     "pixel_patrol_base>=0.1.0",
     "numpy",
-    "pillow",
 ]
 
 [project.urls]
