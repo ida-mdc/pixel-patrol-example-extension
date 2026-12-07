@@ -1,5 +1,5 @@
 from pixel_patrol_tomato_harvest_helper.tomato_npz_loader import TomatoLoader
-from pixel_patrol_tomato_harvest_helper.my_processor import TomatoRipenessProcessor
+from pixel_patrol_tomato_harvest_helper.tomato_ripeness_processor import TomatoRipenessProcessor
 from pathlib import Path
 
 
