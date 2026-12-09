@@ -1,120 +1,97 @@
-/**
- * Tomato Pixels by Season plugin - part of the Tomato Harvest Helper Extension.
- *
- * Plots the total_tomato_pixels computed by TomatoRipenessProcessor (from the
- * actual pixel data) against the season metadata read from the PNG images,
- * split and colored by growing environment (greenhouse or outdoors), just
- * like the built-in widgets. A scatter plot is used rather than a box/violin
- * plot because each season contains only a handful of observations.
- * 
- * Load via the extension manifest (recommended):
- *   ?extension=https://your-host/extension.json
- *
- * Or standalone:
- *   ?plugin=https://your-host/plugin_dives_logged.js
- */
- 
+/** Tomato Coverage widget - average tomato pixel count per season. */
 
 const SEASON_ORDER = ['spring', 'summer', 'autumn', 'winter'];
+
+async function queryCoverage(ctx) {
+  const { andWhere, groupExpr } = ctx.sql;
+  return ctx.queryRows(`
+    SELECT
+      "season" AS season,
+      ${groupExpr()},
+      AVG("n_tomato_pixels") AS avg_pixels,
+      SUM(CASE WHEN "n_tomato_pixels" = 0 THEN 1 ELSE 0 END) AS n_empty
+    FROM pp_data
+    ${andWhere(ctx.where, '"season" IS NOT NULL AND "n_tomato_pixels" IS NOT NULL')}
+    GROUP BY 1, 2
+  `);
+}
+
+function buildTraces(rows, seasons, ctx, { mini = false } = {}) {
+  const byKey = new Map(rows.map(r => [`${r.season}|${r.__group__}`, Number(r.avg_pixels)]));
+  return ctx.plot.groupedBarTraces(seasons, (s, g) => byKey.get(`${s}|${g}`) ?? 0, { mini });
+}
 
 export default {
   id: 'tomato-by-season',
   label: 'Tomato Coverage',
-  group: 'Tomato Harvest Helper',
+  group: 'Tomato Harvest',
   scope: 'image',
+  info: 'Average tomato pixel count per season.',
 
   requires(schema) {
-    return ['season', 'total_tomato_pixels'].every(c => schema.allCols.includes(c));
+    return ['season', 'n_tomato_pixels'].every(c => schema.allCols.includes(c));
   },
 
   async render(container, ctx) {
-    container.style.width = '98%';
-    container.style.maxWidth = '100%';
-    container.style.minWidth = '0';
-    const { andWhere } = ctx.sql;
-    const rows = await ctx.queryRows(`
-      SELECT
-        "season"              AS season,
-        "parent0"             AS growing_type,
-        "total_tomato_pixels" AS tomato_pixels
-      FROM pp_data
-      ${andWhere(ctx.where, '"season" IS NOT NULL AND "total_tomato_pixels" IS NOT NULL')}
-    `);
-
+    const rows = await queryCoverage(ctx);
     if (!rows.length) {
-      container.textContent = 'No tomato harvest data available.';
+      container.textContent = 'No tomato data available.';
       return;
     }
 
     const seasons = SEASON_ORDER.filter(s => rows.some(r => r.season === s));
-    const growingTypes = [...new Set(rows.map(r => r.growing_type))].sort();
+    ctx.plot.append(container, buildTraces(rows, seasons, ctx), {
+      title: { text: 'Average Tomato Coverage by Season' },
+      barmode: 'group',
+      height: 380,
+      xaxis: { title: 'Season', categoryorder: 'array', categoryarray: seasons },
+      yaxis: { title: 'Tomato pixels (mean)', rangemode: 'tozero' },
+    });
 
-    Plotly.newPlot(container, growingTypes.map(type => {
-      const sub = rows.filter(r => r.growing_type === type);
-      return {
-        type: 'scatter',
-        mode: 'markers',
-        name: type,
-        x: sub.map(r => seasons.indexOf(r.season) + (type === 'greenhouse' ? -0.08 : 0.08)),
-        y: sub.map(r => Number(r.tomato_pixels)),
-        text: sub.map(r => r.season),
-        hovertemplate: '%{text}: %{y} tomato pixels<extra>%{fullData.name}</extra>',
-        marker: { size: 12, color: ctx.colorMap[type] ?? '#888' },
-      };
-    }), {
-      title: { text: 'How does tomato coverage vary across seasons?' },
-      height: 420,
-      margin: { l: 60, r: 20, t: 50, b: 60 },
-      xaxis: {
-        title: 'Season',
-        tickmode: 'array',
-        tickvals: seasons.map((_, i) => i),
-        ticktext: seasons,
-        range: [-0.5, seasons.length - 0.5],
-        zeroline: false
-      },
-      yaxis: { title: 'Tomato coverage (pixels)', rangemode: 'tozero' },
-    }, { responsive: true });
+    const nEmpty = rows.reduce((acc, r) => acc + Number(r.n_empty), 0);
+    if (nEmpty > 0) {
+      ctx.plot.prependWarning(container, {
+        level: 'yellow',
+        html: `<strong>${nEmpty}</strong> image${nEmpty === 1 ? '' : 's'} had no tomato pixels detected.`,
+      });
+    }
   },
 
-  // Shown on the widget's tile in Overview mode (the default tile-gallery view).
+  // Shown on the widget's tile in Overview mode.
 
   async overviewMessage(ctx) {
     const { andWhere } = ctx.sql;
     const rows = await ctx.queryRows(`
-      SELECT "season" AS season, AVG("total_tomato_pixels") AS avg_pixels
+      SELECT
+        "season" AS season,
+        AVG("n_tomato_pixels") AS avg_pixels,
+        SUM(CASE WHEN "n_tomato_pixels" = 0 THEN 1 ELSE 0 END) AS n_empty
       FROM pp_data
-      ${andWhere(ctx.where, '"season" IS NOT NULL AND "total_tomato_pixels" IS NOT NULL')}
+      ${andWhere(ctx.where, '"season" IS NOT NULL AND "n_tomato_pixels" IS NOT NULL')}
       GROUP BY 1
     `);
     if (!rows.length) return null;
+
     const top = rows.reduce((a, b) => (Number(b.avg_pixels) > Number(a.avg_pixels) ? b : a));
-    return `<strong>${top.season.charAt(0).toUpperCase() + top.season.slice(1)}</strong> has the most tomatoes.`;
+    const season = ctx.plot.escapeHtml(top.season);
+    const nEmpty = rows.reduce((acc, r) => acc + Number(r.n_empty), 0);
+    if (nEmpty > 0) {
+      return {
+        text: `<strong>${nEmpty}</strong> image${nEmpty === 1 ? '' : 's'} with no tomatoes; <strong>${season}</strong> has the most.`,
+        warning: true,
+      };
+    }
+    return `<strong>${season.charAt(0).toUpperCase() + season.slice(1)}</strong> has the most tomatoes.`;
   },
 
   async overviewPlot(container, ctx) {
-    const { andWhere } = ctx.sql;
-    const rows = await ctx.queryRows(`
-      SELECT "season" AS season, "parent0" AS growing_type, "total_tomato_pixels" AS tomato_pixels
-      FROM pp_data
-      ${andWhere(ctx.where, '"season" IS NOT NULL AND "total_tomato_pixels" IS NOT NULL')}
-    `);
+    const rows = await queryCoverage(ctx);
     if (!rows.length) return false;
 
     const seasons = SEASON_ORDER.filter(s => rows.some(r => r.season === s));
-    ctx.plot.appendMini(container, [{
-      type: 'scatter',
-      mode: 'markers',
-      x: rows.map(r => seasons.indexOf(r.season) + (r.growing_type === 'greenhouse' ? -0.1 : 0.1)),
-      y: rows.map(r => Number(r.tomato_pixels)),
-      marker: { size: 8, color: '#3d7ea6' },
-    }], {
-      xaxis: {
-        tickmode: 'array',
-        tickvals: seasons.map((_, i) => i),
-        ticktext: seasons,
-        range: [-0.5, seasons.length - 0.5],
-      },
+    ctx.plot.appendMini(container, buildTraces(rows, seasons, ctx, { mini: true }), {
+      barmode: 'group',
+      xaxis: { categoryorder: 'array', categoryarray: seasons },
     });
   },
 };

@@ -1,4 +1,7 @@
 {
-  "name": "Tomato Harvest Helper",
-  "auto_detect": true
+  "name": "PixelPatrol Tomato Example Extension",
+  "plugins": [
+    "./plugin_tomato_pixel_count.js",
+    "./plugin_tomato_ripeness.js"
+  ]
 }
