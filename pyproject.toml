@@ -11,6 +11,9 @@ dependencies = [
     "numpy",
 ]
 
+[dependency-groups]
+dev = ["pytest"]
+
 [project.urls]
 Homepage = "https://pixelpatrol.app/"
 Repository = "https://github.com/ida-mdc/pixel-patrol-example-extension"

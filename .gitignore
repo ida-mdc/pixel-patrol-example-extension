@@ -3,4 +3,5 @@ __pycache__/
 .venv/
 uv.lock
 out/
+.pytest_cache/
 .DS_Store
