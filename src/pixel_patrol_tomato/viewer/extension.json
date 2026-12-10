@@ -1,0 +1,7 @@
+{
+  "name": "PixelPatrol Tomato Example Extension",
+  "plugins": [
+    "./plugin_tomato_pixel_count.js",
+    "./plugin_tomato_ripeness.js"
+  ]
+}

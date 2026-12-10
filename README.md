@@ -1,324 +1,133 @@
-# Minimal Extension Example - HAI Watch
+# PixelPatrol Example Extension
 
-<img src="assets/shark.png" alt="A softly glowing cartoon shark" width="260" align="right">
+<img src="assets/tomato.png" alt="A happy little cartoon tomato" width="160" align="right">
 
-A guide to building your own PixelPatrol extension - shown here as a
-complete, self-contained example. It walks through the **entire** extension
-surface: a custom **loader**, a custom **processor**, and two custom
-**viewer widgets** (one that visualises loader metadata, one that visualises
-a processor's output).
+A minimal template for writing a PixelPatrol extension, using a tiny synthetic **Tomato Harvest** dataset.
 
-**You almost certainly don't need all four.** A loader, a processor, and a
-viewer widget are independent - ship just the one you need and skip the rest.
-"[Defining the package](#defining-the-package)" shows how each is declared
-on its own.
+It includes all three extension types: a **loader**, a **processor**, and two **viewer widgets**. They are completely independent, so in your own package you can keep just the piece you need and delete the rest.
+
+<br clear="right">
 
 ```
-minimal-extension/
+pixel-patrol-example-extension/
 ├── src/
-│   └── pixel_patrol_hai_watch/
-│       ├── my_loader.py          custom loader
-│       ├── my_processor.py       custom processor
-│       ├── plugin_registry.py    registers loader, processor & viewer extension
-│       └── viewer/               custom viewer widgets
+│   └── pixel_patrol_tomato/
+│       ├── tomato_npz_loader.py         # custom loader
+│       ├── tomato_ripeness_processor.py # custom processor
+│       ├── plugin_registry.py           # entry points for PixelPatrol
+│       └── viewer/                      # custom viewer widgets + extension.json
+├── make_dataset.py                      # generates the toy .npz files
+├── create_and_show_report.py            # runs the full pipeline and opens the viewer
 └── pyproject.toml
 ```
 
-(There are a few more files in the folder - a script that generates a tiny
-toy dataset and one that runs the pipeline end to end - but those are just
-helpers, not part of the extension itself.)
-
 ---
 
-## The loader
+## Run it locally
 
-**If PixelPatrol can't read your file format - or doesn't read it (and its
-metadata) the way you want - write a loader extension.**
+PixelPatrol discovers extensions via Python entry points, so this package must be installed in the **same environment** as `pixel_patrol_base`.
 
-`src/pixel_patrol_hai_watch/my_loader.py` implements `SharkCamLoader`
-(name: `shark-cam`).
+**Fresh setup (with [uv](https://docs.astral.sh/uv/)):**
 
-A loader is any class that satisfies the `PixelPatrolLoader` protocol from
-`pixel_patrol_base.core.contracts` - a [`typing.Protocol`](https://docs.python.org/3/library/typing.html#typing.Protocol),
-not a base class, so `SharkCamLoader` needs no import or inheritance from
-`pixel_patrol_base`; matching the shape below is enough. It needs:
-
-| Member | Type | Required? | Purpose |
-|---|---|---|---|
-| `NAME` | `str` | yes | unique identifier passed to `create_project(..., loader=...)` |
-| `SUPPORTED_EXTENSIONS` | `set[str]` | yes | file extensions this loader can read (lower-case, no dot) |
-| `OUTPUT_SCHEMA` | `dict[str, type]` | yes | extra metadata columns this loader adds to the table, with their types |
-| `read_header(path)` | `(Path) -> FileInfo` | yes | cheap shape/dtype/dim-order probe, **no pixel data loaded** |
-| `load(path)` | `(Path) -> Record` | yes | loads one image and returns a `Record` |
-| `load_range(path, start, stop)` | `(Path, int, int) -> Iterator[(str, Record)]` | yes | yields sub-images for container formats; raise `NotImplementedError` otherwise |
-| `FOLDER_EXTENSIONS` | `set[str]` | no - defaults to empty | "extensions" that mark a *folder* as a single loadable unit (e.g. OME-Zarr stores) |
-| `CONTAINER_EXTENSIONS` | `set[str]` | no - defaults to empty | extensions that may contain more than one image (multi-series OME-TIFF, LMDB, ...) |
-| `OUTPUT_SCHEMA_PATTERNS` | `list[tuple[str, type]]` | no - defaults to empty | regex/type pairs for dynamically-named metadata columns (e.g. `pixel_size_X`) |
-| `is_folder_supported(path)` | `(Path) -> bool` | no - only if `FOLDER_EXTENSIONS` is non-empty | whether a *folder* (not a file) should be treated as one image |
-
-`dim_order` is the only metadata field that must be correct - `shape`/`dtype` are always derived from the pixel array, not from `meta`. The pipeline also overwrites `ndim`, `num_pixels`, `size_<axis>`, `dim_<axis>`, and the filesystem columns (`path`, `name`, `type`, `parent`, `depth`, `size_bytes`, `file_extension`, `modification_date`, `imported_path`, `common_base`, `child_id`) after loading, so don't bother setting these. `OUTPUT_SCHEMA` is documentation only: any other field in `meta` reaches the table whether or not it's declared there, so a loader can pass through metadata fields it doesn't fully understand.
-
-In our toy example here, `SharkCamLoader` reads a table with `pyarrow.parquet`,
-stacks its columns into a 2-D `uint8` array, reads out the metadata field our
-toy dataset carries (`depth_zone`), and wraps it all with
-`record_from(..., kind="intensity")` - the `kind` is what lets the *built-in*
-processors (basic metrics, histogram, thumbnail) pick the patches up
-automatically too, right alongside our custom one.
-
----
-
-## The processor
-
-**If you want to compute a metric on images - any images, regardless of who
-loaded them - write a processor extension.**
-
-`src/pixel_patrol_hai_watch/my_processor.py` implements `GlowSpotterProcessor`
-(name: `glow-spotter`).
-
-A processor is any class that satisfies the `PixelPatrolProcessor` protocol -
-every member below is required:
-
-| Member | Type | Purpose |
-|---|---|---|
-| `NAME` | `str` | unique identifier (shown in pipeline logs) |
-| `CHUNK_KIND` | `ChunkKind` | `LEAF` (user-configured tiles/slices) or `MEMORY` (whole record, memory-safe chunking) |
-| `INPUT` | `RecordSpec` | which records this processor runs on (`kinds`, `axes`, `capabilities`, ...) |
-| `OUTPUT` | `"features" \| "record"` | whether `run_chunk` returns columns to merge, or a brand-new `Record` |
-| `OUTPUT_SCHEMA` | `dict[str, type]` | the columns this processor adds, with their types |
-| `run_chunk(record)` | `(Record) -> dict` | does the actual computation on one chunk |
-| `get_aggregation(name)` | `(str) -> Callable \| None` | how to combine multiple chunks' values for column `name` into the per-image value |
-
-In our toy example here, `GlowSpotterProcessor` runs on every `intensity`
-record with `X`/`Y` axes (`RecordSpec(axes={"X", "Y"}, kinds={"intensity"})`),
-uses `CHUNK_KIND.LEAF`, and adds a single column, `glow_count` (`int`): the
-number of pixels that stand out clearly brighter than the patch's median
-(`> median + 60`) - the patch's "glow". Sunlit patches have almost none,
-deep ones light up with plenty, by construction. Because glows are
-independent per pixel, `get_aggregation` simply sums the counts from every
-chunk into the per-image total.
-
-Notice `GlowSpotterProcessor` never imports or refers to `SharkCamLoader` by
-name - it only declares the *kind* of record it needs (an `intensity` image
-with `X`/`Y` axes) and runs against anything that produces one: these
-synthetic dive patches, a microscopy stack, a photo, any loader's output.
-
----
-
-## The viewer widgets
-
-**If you want to visualise your data as an interactive report in the browser - your own extension's
-columns or anyone else's - write a viewer widget.**
-
-`src/pixel_patrol_hai_watch/viewer/` ships **two** widgets, one for each kind
-of data a loader can surface:
-
-- **`plugin_dives_logged.js`** ("Dives Logged") visualises the *fake image
-  metadata* on its own: a stacked bar chart of how many dive snapshots were
-  logged in each `depth_zone`, split by dive site. `depth_zone` comes straight
-  from `SharkCamLoader`; the site (`imported_path_short`, here `azores_log` /
-  `kermadec_log`) is derived automatically from each file's folder by Pixel
-  Patrol itself, so every table has it - no loader involvement needed.
-- **`plugin_glow_by_depth.js`** ("Glow Sightings by Depth") visualises a
-  *metric derived from the pixel data*: a jittered scatter of `glow_count`
-  (computed by `GlowSpotterProcessor`) against `depth_zone`, colored by site.
-  A scatter rather than a box/violin plot, because each category here only
-  holds a handful of points - too few for a distributional summary to be
-  meaningful.
-
-Both are listed in `viewer/extension.json` and loaded automatically by the
-viewer, and both declare `group: 'Pixel HAI Watch'` so they get their own
-named sidebar section instead of being lumped under the generic "Other
-Widgets".
-
-A plugin is a JS module that exports a single default object:
-
-```js
-export default {
-  id:    'my-widget',          // unique across all loaded plugins
-  label: 'My Widget',          // shown in the sidebar widget list
-  group: 'My Extension Name',  // optional - gives the widget its own sidebar section
-  scope: 'image',              // optional - 'file' | 'image' | 'slice', shown as a badge
-                               // describing what one datapoint in this widget represents.
-                               // If render() changes this at runtime (e.g. a "Slice by"
-                               // toggle), call ctx.plot.setScopeBadge(el, scope) to keep
-                               // it honest - and make sure overviewPlot always reflects
-                               // the base scope, since collapsing a tile doesn't re-run render()
-
-  requires(schema) {
-    // return false to hide the widget when its columns are absent
-    return schema.allCols.includes('my_column');
-  },
-
-  async render(container, ctx) {
-    const rows = await ctx.queryRows(`
-      SELECT my_column, COUNT(*) AS cnt
-      FROM pp_data
-      ${ctx.where}
-      GROUP BY 1 ORDER BY 2 DESC
-    `);
-    // write into `container` using plain DOM, Plotly (window.Plotly), or any CDN library
-  },
-
-  // To show your widget correctly in Overview mode (the default tile-gallery view),
-  // also define these. Both optional:
-
-  async overviewMessage(ctx) {
-    // one short summary sentence shown on the tile, e.g. "Found 42 matches."
-    return 'Found some matches.';
-  },
-
-  async overviewPlot(container, ctx) {
-    // small preview plot drawn into the tile; return false to skip it.
-    // Apply ctx.where here too - it's a separate query path from render(),
-    // so filters aren't inherited automatically.
-  },
-};
+```sh
+uv sync
+uv run python create_and_show_report.py
 ```
 
-The DuckDB table is always named `pp_data`; `Plotly` is exposed globally as
-`window.Plotly`. The extension manifest just lists the plugin files:
+**Into an existing PixelPatrol environment:**
 
-```json
-{
-  "name": "Pixel HAI Watch Extension",
-  "plugins": ["./plugin_dives_logged.js", "./plugin_glow_by_depth.js"]
-}
+```sh
+uv pip install -e .
+python create_and_show_report.py
 ```
 
-### `ctx` reference
-
-| Field | Type | Description |
-|---|---|---|
-| `ctx.queryRows(sql)` | `async → object[]` | query returning plain JS objects |
-| `ctx.query(sql)` | `async → Arrow Table` | raw Arrow result (for binary/blob columns) |
-| `ctx.querySample(cols, n)` | `async → object[]` | sampled scalar shorthand |
-| `ctx.schema` | `object` | `{ metricCols, groupCols, dimensionInfo, allCols, blobCols }` |
-| `ctx.state` | `object` | `{ palette, groupCol, filter, dimensions }` |
-| `ctx.colorMap` | `object` | `{ groupValue: hexColor }` |
-| `ctx.color.getColors(palette, n)` | `(string, number) → string[]` | `n` colors from the named palette - for ad-hoc groupings not covered by `colorMap` |
-| `ctx.color.getPaletteNames()` | `() → string[]` | palette names accepted by `ctx.color.getColors` |
-| `ctx.where` | `string` | SQL `WHERE` clause for the active filter (or `''`) - merge with `AND` if your query has its own `WHERE` |
-| `ctx.groups` | `string[]` | distinct values of the active group column |
-| `ctx.filteredCount` / `ctx.totalRows` | `number` | row counts |
-| `ctx.plot` | `object` | plotting/DOM helpers (`appendMini`, `setScopeBadge`, `niceName`, ...) |
-
-See the [viewer README](../../viewer/README.md) for the full guide and the
-extension-manifest format in detail.
-
-Notice neither widget imports anything from the Python side or refers to
-`SharkCamLoader`/`GlowSpotterProcessor` by name - they just query for the
-columns they need (`depth_zone`, `glow_count`) and hide themselves via
-`requires()` when those columns are missing. A viewer widget queries the table and renders a visualization — it activates whenever the right columns are present in the table.
+The script generates the toy dataset if `data/` is missing, processes it with the custom loader and processor, writes `out/report.parquet`, and opens the viewer at `http://127.0.0.1:8052` with the custom widgets loaded automatically.
 
 ---
 
-## Defining the package
+## What's inside
 
-Any extension is a regular, installable Python package. The pieces that make
-PixelPatrol find it:
+### Loader ([`tomato_npz_loader.py`](src/pixel_patrol_tomato/tomato_npz_loader.py))
 
-1. **`pyproject.toml` entry points** - three optional groups, each pointing at
-   a function in your `plugin_registry` module:
+Write a loader when PixelPatrol can't read your file format or you want custom metadata extraction.
+
+`TomatoLoader` (`NAME = "tomato"`) implements the `PixelPatrolLoader` `typing.Protocol` from `pixel_patrol_base.core.contracts` (no base class or inheritance needed):
+
+- `read_header(path)` reads only the `.npy` header inside the `.npz` zip so file scanning stays fast without loading pixels.
+- `load(path)` reads the 32x32 RGB array and its `season` metadata, sets `dim_order="YXC"` and `channel_names=["R", "G", "B"]`, and returns `record_from(..., kind="intensity")`. Setting `kind="intensity"` lets PixelPatrol's built-in processors (basic stats, histograms, thumbnails) run automatically alongside custom ones.
+
+A couple of useful notes when writing your own:
+- `dim_order` must be accurate; `shape`, `dtype`, `ndim`, `num_pixels`, and filesystem columns are filled in automatically by the pipeline.
+- `OUTPUT_SCHEMA` is for documentation only. Any extra keys in `meta` still make it into the report table.
+
+### Processor ([`tomato_ripeness_processor.py`](src/pixel_patrol_tomato/tomato_ripeness_processor.py))
+
+Write a processor to compute custom metrics on images from any loader.
+
+`TomatoRipenessProcessor` (`NAME = "tomato-ripeness"`) implements `PixelPatrolProcessor`:
+
+- Declares `INPUT = RecordSpec(axes={"X", "Y"}, kinds={"intensity"}, capabilities={"rgb:C"})`, so it runs on any intensity RGB image without knowing anything about `TomatoLoader`.
+- Uses `ChunkKind.MEMORY` so R, G, and B channels stay together in each chunk (most metric processors use `ChunkKind.LEAF` for one slice/channel at a time) and looks up the channel axis via `record.dim_order.index("C")`.
+- Adds four integer columns: `n_unripe_pixels`, `n_midripe_pixels`, `n_ripe_pixels`, and `n_tomato_pixels`, summed across chunks in `get_aggregation()`.
+
+### Viewer widgets ([`src/pixel_patrol_tomato/viewer/`](src/pixel_patrol_tomato/viewer/))
+
+Write viewer widgets to add custom plots or checks to the browser report. This package ships two, both grouped under `"Tomato Harvest"` in the sidebar:
+
+- [`plugin_tomato_pixel_count.js`](src/pixel_patrol_tomato/viewer/plugin_tomato_pixel_count.js) (*Tomato Coverage*): plots average `n_tomato_pixels` per `season` colored by the active group, and displays a warning banner and overview badge when any image has zero tomato pixels.
+- [`plugin_tomato_ripeness.js`](src/pixel_patrol_tomato/viewer/plugin_tomato_ripeness.js) (*Tomato Ripeness*): plots unripe, midripe, and ripe pixel shares per `season` as 100%-stacked bars, with one subplot per group.
+
+Each widget is a standard ES module exporting a default object with `id`, `label`, `requires(schema)` (hides the widget when its columns aren't in the report), `render(container, ctx)`, and optional `overviewMessage` / `overviewPlot` hooks. Widgets query the DuckDB table `pp_data` via `ctx.queryRows(...)` and plot with `ctx.plot` or global `window.Plotly`.
+
+[`extension.json`](src/pixel_patrol_tomato/viewer/extension.json) lists the plugin files explicitly so the extension works both locally and on static hosts like GitHub Pages (local `serve_viewer` also supports `"auto_detect": true`).
+
+For the full widget API, `ctx` reference, and manifest options, see the [PixelPatrol viewer README](https://github.com/ida-mdc/pixel-patrol/blob/main/viewer/README.md).
+
+---
+
+## How PixelPatrol discovers the extension
+
+Two files wire everything up:
+
+1. Entry points in [`pyproject.toml`](pyproject.toml):
 
    ```toml
    [project.entry-points."pixel_patrol.loader_plugins"]
-   my_extension_loaders = "my_package.plugin_registry:register_loader_plugins"
+   my_extension_loaders = "pixel_patrol_tomato.plugin_registry:register_loader_plugins"
 
    [project.entry-points."pixel_patrol.processor_plugins"]
-   my_extension_processors = "my_package.plugin_registry:register_processor_plugins"
+   my_extension_processors = "pixel_patrol_tomato.plugin_registry:register_processor_plugins"
 
    [project.entry-points."pixel_patrol.viewer_extensions"]
-   my_extension_viewer = "my_package.plugin_registry:get_viewer_extension_dir"
+   my_extension_viewer = "pixel_patrol_tomato.plugin_registry:get_viewer_extension_dir"
    ```
 
-2. **`plugin_registry.py`** - `register_loader_plugins` / `register_processor_plugins`
-   each return a *list of classes* (not instances); `get_viewer_extension_dir`
-   returns the `Path` to the folder containing `extension.json`:
+2. Functions in [`plugin_registry.py`](src/pixel_patrol_tomato/plugin_registry.py):
 
    ```python
-   # my_package/plugin_registry.py
    from pathlib import Path
-   from my_package.my_loader import MyLoader
-   from my_package.my_processor import MyProcessor
+   from pixel_patrol_tomato.tomato_npz_loader import TomatoLoader
+   from pixel_patrol_tomato.tomato_ripeness_processor import TomatoRipenessProcessor
 
    def register_loader_plugins():
-       return [MyLoader]
+       return [TomatoLoader]
 
    def register_processor_plugins():
-       return [MyProcessor]
+       return [TomatoRipenessProcessor]
 
    def get_viewer_extension_dir():
        return Path(__file__).parent / "viewer"
    ```
 
-**You only need to declare the entry-point groups your extension actually
-uses** - this is the crux of "pick and choose." Shipping only a processor?
-Drop the `loader_plugins` and `viewer_extensions` groups (and the
-`my_loader.py`/`viewer/` files) entirely; `register_processor_plugins` is the
-only function `plugin_registry.py` needs. A viewer-only extension can drop
-both Python groups and ship `plugin_registry.py` with nothing but
-`get_viewer_extension_dir`. Nothing about the discovery mechanism assumes
-you've implemented all three.
-
-Once the package is installed in the same environment as `pixel_patrol_base`,
-everything is discovered automatically at runtime - no explicit registration
-or path needed when calling `create_project(..., loader="shark-cam")` or
-`serve_viewer(report_path)`.
-
-### Licensing
-
-For easy redistribution, use a permissive license - it also matches the rest of the pixel-patrol ecosystem. Add a `LICENSE` file and declare it in `pyproject.toml`:
-
-```toml
-[project]
-license = "MIT"
-license-files = ["LICENSE"]
-```
-
-See the [Extensions docs](https://pixelpatrol.app/docs/extensions/#licensing) for guidance on which licenses and dependencies are appropriate.
+Only include the entry-point groups and functions for the parts you actually ship. Loader and processor hooks return a list of **classes** (not instances); the viewer hook returns the `Path` containing `extension.json`.
 
 ---
 
-## Running locally
+## Using this as a template
 
-PixelPatrol discovers loaders, processors, and viewer extensions through
-Python entry points - which only works if your package is installed in the
-*same environment* as `pixel_patrol_base`. So first, make sure you're in that
-environment, then install this package into it:
+1. Copy this repository and rename the package and metadata in `pyproject.toml`.
+2. Keep only the entry-point groups and files you need (loader, processor, and/or `viewer/`).
+3. Replace the tomato loader, processor, and JS widgets with your own.
+4. Test end to end on a small sample dataset with `create_and_show_report.py`.
 
-```sh
-uv pip install -e .
-```
-
-If you want to test our minimal extension with the toy data to generate a
-interactive report, run the pipeline:
-
-```sh
-uv run python create_and_show_report.py
-```
-
-This (re)generates the tiny dataset if `data/` is missing, processes it with
-the custom loader and processor, saves `out/results.parquet`, and serves the
-viewer at `http://127.0.0.1:8052`. The viewer extension is loaded
-automatically because `serve_viewer` discovers the `pixel_patrol.viewer_extensions`
-entry-point declared in `pyproject.toml` - no explicit path needed.
-
----
-
-## Writing your own extension
-
-Ready to build? Copy this folder, then work through it one piece at a time:
-
-1. Decide which piece(s) you actually need - loader/processor/widget (see the
-   table at the top).
-2. Update `pyproject.toml`'s `[project]` metadata and keep only the
-   entry-point groups you need.
-3. Replace `my_loader.py` / `my_processor.py` / `viewer/*.js` with your own
-   - or delete the files (and the corresponding registry function) for the
-   pieces you're skipping.
-4. You probably want to create your own toy dataset to test your new
-   extension, and run the full pipeline on it.
-
-Check out our [docs](https://pixelpatrol.app/docs/) and
-[tutorials](https://pixelpatrol.app/docs/tutorials/) for more
-info on how to create your own PixelPatrol extension.
+If you plan to share your extension, use a permissive license (like MIT, matching PixelPatrol) with a `LICENSE` file declared in `pyproject.toml`. See the [Extensions docs](https://pixelpatrol.app/docs/extensions/#licensing) for license and dependency guidance, and the [PixelPatrol docs](https://pixelpatrol.app/docs/) and [tutorials](https://pixelpatrol.app/docs/tutorials/) for full protocol details.

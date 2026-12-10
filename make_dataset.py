@@ -1,18 +1,8 @@
-"""Generates the tiny "Pixel HAI Watch" dataset used by this example.
+"""Generate the synthetic Tomato Harvest toy dataset.
 
-Each "dive patch" is a 16x16 grayscale snapshot from a deep-sea camera,
-stored as a `.parquet` table - one `uint8` column per pixel column (X), one
-row per pixel row (Y). A patch's overall brightness depends on the ocean
-layer it was logged in (`depth_zone`): bright near the surface where sunlight
-reaches, almost black in the deep, with a soft top-to-bottom gradient as that
-sunlight fades on its way down. A few bright "glows" are sprinkled on top -
-rarely near the surface, generously in the deep - standing in for
-bioluminescence, the light some sharks make themselves down where the sun
-never reaches. SharkCamLoader / GlowSpotterProcessor have something intuitive
-to read and count: of course there's more glow the deeper - and darker - it
-gets. Fake "image metadata" (`depth_zone`) is stashed in the parquet schema
-metadata - the same slot real formats use for instrument metadata - and
-read out by SharkCamLoader.
+Creates 8 tiny 32x32 RGB `.npz` plant snapshots (greenhouse & outdoors across
+four seasons), with green-yellow (unripe), orange (midripe), and red (ripe)
+tomatoes plus `season` metadata for TomatoLoader and TomatoRipenessProcessor.
 
 Run once to (re)create `data/`:
 
@@ -22,91 +12,128 @@ Run once to (re)create `data/`:
 from pathlib import Path
 
 import numpy as np
-import pyarrow as pa
-import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
-SPRITE_SIZE = 16
-SEED = 42
+IMAGE_SIZE = 32
+SEED = 17
 
-# A short, charming blurb - passed as `process_files(..., description=...)`
-# in create_and_show_report.py, where the viewer displays it below the
-# project title (and stores it in the parquet metadata).
 DESCRIPTION = (
-    "Some deep-sea sharks make their own light: in 2021 researchers confirmed "
-    "the kitefin shark as the largest known glowing vertebrate, producing a "
-    "soft blue-green bioluminescence in ocean layers sunlight never reaches. "
-    "https://www.frontiersin.org/journals/marine-science/articles/10.3389/fmars.2021.633582/full"
+    "A toy dataset of synthetic tomato-plant snapshots showing how "
+    "tomato counts and ripeness change across seasons and growing environments."
 )
 
-# depth_zone -> (base brightness, min/max number of glows sprinkled on top).
-# It's brightest near the surface, where the sun still reaches, and darkest
-# in the deep - and that's exactly where bioluminescence shows up, by
-# construction: the deeper and darker the water, the more glows light up.
-DEPTH_PROFILES = {
-    "sunlit":   {"brightness": 205, "glows": (0, 0)},
-    "twilight": {"brightness": 120, "glows": (0, 2)},
-    "midnight": {"brightness": 55,  "glows": (3, 6)},
-    "abyss":    {"brightness": 20,  "glows": (6, 10)},
+# Distinct RGB ranges for the three ripeness classes: (r_range, g_range, b_range).
+TOMATO_COLOR_RANGES = {
+    "unripe":  ((140, 170), (175, 205), (45, 75)),
+    "midripe": ((220, 250), (125, 155), (15, 45)),
+    "ripe":    ((200, 235), (25, 65),   (20, 50)),
 }
 
-# (folder, file stem, depth_zone)
-PATCHES = [
-    ("azores_log",   "patch_sunlit",   "sunlit"),
-    ("azores_log",   "patch_twilight", "twilight"),
-    ("azores_log",   "patch_midnight", "midnight"),
-    ("azores_log",   "patch_abyss",    "abyss"),
-    ("kermadec_log", "patch_sunlit",   "sunlit"),
-    ("kermadec_log", "patch_twilight", "twilight"),
-    ("kermadec_log", "patch_midnight", "midnight"),
-    ("kermadec_log", "patch_abyss",    "abyss"),
-]
+# Tomato count and ripeness shares per environment and season.
+# The midripe share is the remainder after unripe and ripe shares.
+GROWING_PROFILES = {
+    "greenhouse": {
+        "spring": {"tomato_count": (6, 8),   "unripe_share": (0.55, 0.80), "ripe_share": (0.00, 0.05)},
+        "summer": {"tomato_count": (12, 16), "unripe_share": (0.00, 0.10), "ripe_share": (0.55, 0.80)},
+        "autumn": {"tomato_count": (6, 9),   "unripe_share": (0.00, 0.05), "ripe_share": (0.60, 0.85)},
+        "winter": {"tomato_count": (2, 4),   "unripe_share": (0.65, 0.90), "ripe_share": (0.00, 0.05)},
+    },
+    "outdoors": {
+        "spring": {"tomato_count": (3, 5), "unripe_share": (0.65, 0.90), "ripe_share": (0.00, 0.02)},
+        "summer": {"tomato_count": (7, 9), "unripe_share": (0.05, 0.25), "ripe_share": (0.35, 0.65)},
+        "autumn": {"tomato_count": (4, 7), "unripe_share": (0.00, 0.02), "ripe_share": (0.75, 0.85)},
+        "winter": {"tomato_count": (0, 0), "unripe_share": (0.00, 0.20), "ripe_share": (0.00, 0.05)},
+    },
+}
+
+_YY, _XX = np.ogrid[:IMAGE_SIZE, :IMAGE_SIZE]
 
 
-def stamp_glow(water: np.ndarray, rng: np.random.Generator, peak: float) -> None:
-    """Add one soft, round glow - a bright core fading out over a couple of
-    pixels, the way bioluminescent light blooms and scatters underwater
-    (rather than appearing as a sharp point, like a star against open sky)."""
-    size = water.shape[0]
-    cy, cx = rng.integers(0, size, size=2)
-    yy, xx = np.ogrid[:size, :size]
-    falloff = np.exp(-((yy - cy) ** 2 + (xx - cx) ** 2) / 2.0)
-    water += peak * falloff
+def make_background(rng: np.random.Generator) -> np.ndarray:
+    """Paint a noisy green plant background with subtle stems and leaves."""
+    noise = rng.integers(-15, 16, size=(IMAGE_SIZE, IMAGE_SIZE, 3))
+    img = np.clip(np.array((65, 105, 45), dtype=np.int16) + noise, 0, 255).astype(np.uint8)
+
+    # Vertical-ish stems.
+    ys = np.arange(5, IMAGE_SIZE)
+    for x0 in range(4, IMAGE_SIZE, 7):
+        x1 = int(np.clip(x0 + rng.integers(-4, 5), 0, IMAGE_SIZE - 1))
+        xs = np.round(np.linspace(x1, x0, len(ys))).astype(int)
+        img[ys, xs] = (45, 95, 40)
+
+    # Small oval leaves scattered across the background.
+    for _ in range(25):
+        cy = int(rng.integers(3, IMAGE_SIZE - 3))
+        cx = int(rng.integers(3, IMAGE_SIZE - 3))
+        ry, rx = int(rng.integers(2, 5)), int(rng.integers(1, 3))
+        leaf_mask = ((_YY - cy) / ry) ** 2 + ((_XX - cx) / rx) ** 2 <= 1.0
+        img[leaf_mask] = (35, 85, 35)
+
+    return img
 
 
-def make_patch(rng: np.random.Generator, brightness: int, glow_range: tuple[int, int]) -> np.ndarray:
-    """Paint a patch of ocean: a soft top-to-bottom gradient (sunlight fading
-    with depth), some noise, and a sprinkle of bioluminescent glows."""
-    gradient = np.linspace(15, -15, SPRITE_SIZE).reshape(-1, 1)
-    water = brightness + gradient + rng.integers(-10, 11, size=(SPRITE_SIZE, SPRITE_SIZE))
-    water = water.astype(np.float32)
+def stamp_tomato(img: np.ndarray, rng: np.random.Generator, ripeness: str) -> None:
+    """Paint one small shaded tomato with a green calyx dot on top."""
+    r = int(rng.integers(2, 4))
+    cx = int(rng.integers(r + 1, IMAGE_SIZE - r - 1))
+    cy = int(rng.integers(r + 2, IMAGE_SIZE - r - 1))
 
-    lo, hi = glow_range
-    for _ in range(int(rng.integers(lo, hi + 1))):
-        stamp_glow(water, rng, peak=float(rng.integers(140, 200)))
+    ranges = TOMATO_COLOR_RANGES[ripeness]
+    color = np.array([rng.integers(lo, hi) for lo, hi in ranges], dtype=np.uint8)
+    edge = np.array(
+        [max(lo, int(val * 0.88)) for (lo, _), val in zip(ranges, color)],
+        dtype=np.uint8,
+    )
+    highlight = np.array(
+        [min(hi - 1, int(val) + 3) for (_, hi), val in zip(ranges, color)],
+        dtype=np.uint8,
+    )
 
-    return np.clip(water, 0, 255).astype(np.uint8)
+    dist_sq = (_YY - cy) ** 2 + (_XX - cx) ** 2
+    img[dist_sq <= r ** 2] = edge
+    img[dist_sq <= (r - 1) ** 2] = color
+    img[cy - 1, cx - 1] = highlight
+    img[cy - r, cx] = (35, 90, 35)  # small green calyx
 
 
-def write_patch(path: Path, patch: np.ndarray, depth_zone: str) -> None:
-    columns = {f"px_{x:02d}": pa.array(patch[:, x], type=pa.uint8()) for x in range(patch.shape[1])}
-    table = pa.table(columns).replace_schema_metadata({"depth_zone": depth_zone})
-    pq.write_table(table, path)
+def make_image(rng: np.random.Generator, profile: dict) -> np.ndarray:
+    """Paint one synthetic tomato-plant snapshot."""
+    img = make_background(rng)
+
+    count_lo, count_hi = profile["tomato_count"]
+    tomato_count = int(rng.integers(count_lo, count_hi + 1))
+
+    unripe_share = rng.uniform(*profile["unripe_share"])
+    ripe_share = rng.uniform(*profile["ripe_share"])
+    shares = [unripe_share, 1.0 - unripe_share - ripe_share, ripe_share]
+
+    counts = rng.multinomial(tomato_count, shares)
+    classes = (
+        ["unripe"] * int(counts[0])
+        + ["midripe"] * int(counts[1])
+        + ["ripe"] * int(counts[2])
+    )
+    rng.shuffle(classes)
+
+    for ripeness in classes:
+        stamp_tomato(img, rng, ripeness)
+
+    return img
 
 
 def main() -> None:
+    """Generate one `.npz` image per environment and season."""
     rng = np.random.default_rng(SEED)
     data_dir = HERE / "data"
 
-    for folder, stem, depth_zone in PATCHES:
-        out_dir = data_dir / folder
+    for environment, seasons in GROWING_PROFILES.items():
+        out_dir = data_dir / environment
         out_dir.mkdir(parents=True, exist_ok=True)
-
-        profile = DEPTH_PROFILES[depth_zone]
-        patch = make_patch(rng, profile["brightness"], profile["glows"])
-        out_path = out_dir / f"{stem}.parquet"
-        write_patch(out_path, patch, depth_zone)
-        print(f"wrote {out_path.relative_to(HERE)}  [{depth_zone}]")
+        for season, profile in seasons.items():
+            img = make_image(rng, profile)
+            out_path = out_dir / f"tomato_{season}.npz"
+            np.savez_compressed(out_path, image=img, season=season)
+            print(f"wrote {out_path.relative_to(HERE)}")
 
 
 if __name__ == "__main__":
